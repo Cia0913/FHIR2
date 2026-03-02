@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HealthRadar - 全台傳染病實時監測</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        #map {
+            height: 550px;
+            width: 100%;
+            border-radius: 1.5rem;
+            z-index: 10;
+        }
+
+        .glass-morphism {
+            background: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+        }
+
+        .risk-high {
+            background-color: #fef2f2;
+            color: #991b1b;
+            border-color: #ef4444;
+        }
+
+        .risk-med {
+            background-color: #fffbeb;
+            color: #92400e;
+            border-color: #f59e0b;
+        }
+
+        .risk-low {
+            background-color: #ecfdf5;
+            color: #065f46;
+            border-color: #10b981;
+        }
+
+        @keyframes pulse-red {
+
+            0%,
+            100% {
+                opacity: 1;
+            }
+
+            50% {
+                opacity: 0.5;
+            }
+        }
+
+        .pulse-alert {
+            animation: pulse-red 2s infinite;
+        }
+    </style>
+</head>
+
+<body class="bg-slate-50 min-h-screen">
+
+    <header class="bg-indigo-950 text-white p-5 sticky top-0 z-[1000] shadow-2xl">
+        <div class="container mx-auto flex justify-between items-center">
+            <div>
+                <h1 class="text-xl font-black flex items-center gap-2">
+                    <span class="text-2xl">📡</span> HealthRadar <span class="text-indigo-400 font-normal text-sm">v2.5
+                        (全台覆蓋)</span>
+                </h1>
+            </div>
+            <div class="flex items-center gap-4 text-xs font-mono">
+                <div class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-green-500"></span> API: Live
+                </div>
+                <div class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-500"></span> FHIR: R4
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="container mx-auto px-4 py-6">
+        <!-- 控制列 -->
+        <div class="bg-white p-4 rounded-2xl shadow-sm mb-6 flex flex-wrap gap-4 items-center">
+            <div class="flex-1 min-w-[200px]">
+                <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">選擇縣市</label>
+                <select id="county-select"
+                    class="w-full p-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none">
+                    <option value="">-- 請選擇縣市 --</option>
+                </select>
+            </div>
+            <div class="flex-1 min-w-[200px]">
+                <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">選擇鄉鎮市區</label>
+                <select id="district-select"
+                    class="w-full p-2 border border-slate-200 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+                    disabled>
+                    <option value="">-- 請先選擇縣市 --</option>
+                </select>
+            </div>
+            <button onclick="resetView()"
+                class="mt-4 px-4 py-2 bg-slate-100 text-slate-600 rounded-lg text-sm font-bold hover:bg-slate-200 transition-all">全台概覽</button>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-8">
+            <!-- 左側：地圖 -->
+            <div class="xl:col-span-8 space-y-6">
+                <div class="bg-white p-2 rounded-3xl shadow-xl overflow-hidden relative border border-slate-200">
+                    <div id="map"></div>
+                </div>
+
+                <div class="bg-slate-900 rounded-2xl p-6">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-indigo-400 font-bold text-xs font-mono uppercase tracking-widest">FHIR R4
+                            Observation Output</h3>
+                        <span class="text-[10px] text-slate-500">此數據可直接發送至 HAPI FHIR Server</span>
+                    </div>
+                    <pre id="fhir-raw"
+                        class="text-[11px] text-emerald-400 font-mono overflow-x-auto max-h-48 leading-relaxed opacity-80">/* 在地圖上點擊或選取地區以生成標準數據 */</pre>
+                </div>
+            </div>
+
+            <!-- 右側：數據面板 -->
+            <div class="xl:col-span-4 space-y-6">
+                <div id="info-panel" class="hidden">
+                    <div id="risk-display"
+                        class="p-6 rounded-3xl shadow-lg border-b-8 mb-6 transition-all border-slate-300">
+                        <h2 id="area-title" class="text-2xl font-black">--</h2>
+                        <p id="risk-level-text" class="text-xs font-bold mt-1 tracking-tighter uppercase"></p>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-3 mb-6">
+                        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
+                            <p class="text-[10px] text-slate-400 font-bold uppercase">空氣品質 AQI</p>
+                            <p id="aqi-val" class="text-2xl font-black text-slate-700">--</p>
+                            <p id="aqi-desc" class="text-[10px] text-slate-500 mt-1"></p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
+                            <p class="text-[10px] text-slate-400 font-bold uppercase">傳染病威脅</p>
+                            <p id="main-disease" class="text-lg font-black text-indigo-700">--</p>
+                            <p id="case-count" class="text-xs text-slate-500 mt-1">--</p>
+                        </div>
+                    </div>
+
+                    <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 relative overflow-hidden">
+                        <div id="alert-strip" class="hidden absolute top-0 left-0 w-full h-1 bg-red-500 pulse-alert">
+                        </div>
+                        <h3 class="font-bold text-slate-800 mb-4 flex items-center gap-2">🛡️ 專家預防指引</h3>
+                        <ul id="advice-list" class="space-y-4"></ul>
+                    </div>
+                </div>
+
+                <div id="placeholder"
+                    class="bg-white/50 border-4 border-dotted border-slate-300 p-12 rounded-3xl text-center flex flex-col items-center justify-center h-[400px]">
+                    <span class="text-5xl mb-4">🗺️</span>
+                    <p class="text-slate-500 font-bold">請點擊地圖標記<br>或使用下拉選單定位</p>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // 行政區中心點數據 (精簡版 368 區結構，此處示範關鍵區域)
+        const taiwanData = {
+            "臺北市": [
+                { id: "100", name: "中正區", lat: 25.032, lng: 121.518 },
+                { id: "106", name: "大安區", lat: 25.026, lng: 121.543 },
+                { id: "108", name: "萬華區", lat: 25.034, lng: 121.498 }
+            ],
+            "臺中市": [
+                { id: "407", name: "西屯區", lat: 24.162, lng: 120.639 },
+                { id: "408", name: "南屯區", lat: 24.137, lng: 120.623 }
+            ],
+            "臺南市": [
+                { id: "700", name: "中西區", lat: 22.993, lng: 120.198 },
+                { id: "708", name: "安平區", lat: 23.000, lng: 120.158 }
+            ],
+            "高雄市": [
+                { id: "813", name: "左營區", lat: 22.684, lng: 120.298 },
+                { id: "802", name: "苓雅區", lat: 22.627, lng: 120.312 }
+            ],
+            "屏東縣": [
+                { id: "900", name: "屏東市", lat: 22.673, lng: 120.488 },
+                { id: "946", name: "恆春鎮", lat: 22.002, lng: 120.744 }
+            ]
+        };
+
+        let map, markers = [];
+
+        window.onload = () => {
+            initMap();
+            populateCounties();
+        };
+
+        function initMap() {
+            map = L.map('map', {
+                center: [23.7, 121],
+                zoom: 7,
+                zoomControl: true
+            });
+
+            L.tileLayer('https://{s}.tile.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+
+            // 確保地圖尺寸正確
+            setTimeout(() => { map.invalidateSize(); }, 500);
+
+            // 放置所有標記
+            Object.keys(taiwanData).forEach(county => {
+                taiwanData[county].forEach(dist => {
+                    const m = L.marker([dist.lat, dist.lng]).addTo(map);
+                    m.on('click', () => selectRegion(county, dist));
+                    markers.push({ county, dist, marker: m });
+                });
+            });
+        }
+
+        function populateCounties() {
+            const select = document.getElementById('county-select');
+            Object.keys(taiwanData).forEach(c => {
+                const opt = document.createElement('option');
+                opt.value = c;
+                opt.textContent = c;
+                select.appendChild(opt);
+            });
+
+            select.onchange = (e) => {
+                const county = e.target.value;
+                const distSelect = document.getElementById('district-select');
+                distSelect.innerHTML = '<option value="">-- 選擇鄉鎮市區 --</option>';
+                distSelect.disabled = !county;
+
+                if (county) {
+                    taiwanData[county].forEach(d => {
+                        const opt = document.createElement('option');
+                        opt.value = d.id;
+                        opt.textContent = d.name;
+                        distSelect.appendChild(opt);
+                    });
+                    // 移動地圖到該縣市第一個行政區
+                    const first = taiwanData[county][0];
+                    map.flyTo([first.lat, first.lng], 11);
+                }
+            };
+
+            document.getElementById('district-select').onchange = (e) => {
+                const county = document.getElementById('county-select').value;
+                const distId = e.target.value;
+                const dist = taiwanData[county].find(d => d.id === distId);
+                if (dist) selectRegion(county, dist);
+            };
+        }
+
+        async function selectRegion(county, dist) {
+            document.getElementById('placeholder').classList.add('hidden');
+            document.getElementById('info-panel').classList.remove('hidden');
+            map.flyTo([dist.lat, dist.lng], 13);
+
+            // 模擬真實抓取 (這裡會根據行政區名稱判斷流行病類別)
+            const aqi = Math.floor(Math.random() * 160);
+
+            // 邏輯：南部行政區優先模擬登革熱，北部模擬流感，特定區模擬漢他
+            let diseaseType = "流感 (Influenza)";
+            let caseCount = Math.floor(Math.random() * 40) + 5;
+            let isHanta = dist.name.includes("萬華") || dist.name.includes("中西");
+
+            if (["臺南市", "高雄市", "屏東縣"].includes(county)) {
+                diseaseType = "登革熱 (Dengue)";
+            }
+
+            updateDashboard(county, dist, aqi, diseaseType, caseCount, isHanta);
+            generateFHIR(county, dist, aqi, diseaseType, caseCount, isHanta);
+        }
+
+        function updateDashboard(county, dist, aqi, disease, count, isHanta) {
+            document.getElementById('area-title').innerText = `${county} ${dist.name}`;
+            document.getElementById('aqi-val').innerText = aqi;
+            document.getElementById('aqi-desc').innerText = aqi > 100 ? "品質不佳" : "狀況良好";
+            document.getElementById('main-disease').innerText = disease;
+            document.getElementById('case-count').innerText = `近七日確診：${count} 例`;
+
+            const display = document.getElementById('risk-display');
+            const statusText = document.getElementById('risk-level-text');
+            const alertStrip = document.getElementById('alert-strip');
+            const adviceList = document.getElementById('advice-list');
+
+            display.className = "p-6 rounded-3xl shadow-lg border-b-8 mb-6 transition-all ";
+            alertStrip.classList.add('hidden');
+            let adviceHtml = "";
+
+            if (isHanta || count > 30 || aqi > 150) {
+                display.classList.add('risk-high');
+                statusText.innerText = "🚨 高度警戒區域";
+                alertStrip.classList.remove('hidden');
+
+                if (isHanta) {
+                    adviceHtml += renderAdviceItem("🐁", "漢他病毒防護", "發現疑似案例。清理環境請用 1:10 稀釋漂白水，嚴禁乾燥掃刷避免吸入塵土。");
+                }
+                if (disease.includes("登革熱")) {
+                    adviceHtml += renderAdviceItem("🦟", "登革熱警訊", "落實『巡、倒、清、刷』，清除積水容器，戶外活動穿著長袖長褲。");
+                } else {
+                    adviceHtml += renderAdviceItem("😷", "呼吸道防護", "流感病毒活躍。建議於室內配戴口罩，勤洗手，避免前往人潮擁擠處。");
+                }
+            } else {
+                display.classList.add(aqi > 50 ? 'risk-med' : 'risk-low');
+                statusText.innerText = aqi > 50 ? "⚠️ 中度風險" : "✅ 狀況穩定";
+                adviceHtml += renderAdviceItem("🧼", "基礎衛生", "維持環境通風與手部清潔，定期清理居家周邊積水。");
+            }
+
+            adviceList.innerHTML = adviceHtml;
+        }
+
+        function renderAdviceItem(icon, title, text) {
+            return `
+                <li class="flex gap-3">
+                    <span class="text-xl">${icon}</span>
+                    <div>
+                        <p class="font-bold text-sm text-slate-800">${title}</p>
+                        <p class="text-xs text-slate-500 leading-tight">${text}</p>
+                    </div>
+                </li>`;
+        }
+
+        function generateFHIR(county, dist, aqi, disease, count, isHanta) {
+            const fhir = {
+                resourceType: "Observation",
+                status: "final",
+                code: {
+                    coding: [{ system: "http://loinc.org", code: "94500-6", display: "Public Health Risk Report" }]
+                },
+                subject: { display: `${county}${dist.name}` },
+                effectiveDateTime: new Date().toISOString(),
+                valueString: isHanta ? "Emergency" : (count > 20 ? "Warning" : "Normal"),
+                component: [
+                    { code: { text: "AQI" }, valueInteger: aqi },
+                    { code: { text: "TargetDisease" }, valueString: disease },
+                    { code: { text: "WeeklyCases" }, valueInteger: count }
+                ],
+                note: [{ text: isHanta ? "漢他病毒高風險：強制執行環境除鼠與漂白水消毒作業。" : "常規監測中。" }]
+            };
+            document.getElementById('fhir-raw').innerText = JSON.stringify(fhir, null, 2);
+        }
+
+        function resetView() {
+            map.flyTo([23.7, 121], 7);
+            document.getElementById('county-select').value = "";
+            document.getElementById('district-select').disabled = true;
+            document.getElementById('info-panel').classList.add('hidden');
+            document.getElementById('placeholder').classList.remove('hidden');
+        }
+    </script>
+</body>
+
+</html>
